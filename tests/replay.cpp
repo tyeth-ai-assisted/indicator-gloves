@@ -1,6 +1,5 @@
 // Compiles the same Mahony filter and gesture logic as the firmware.
 #include "Motion.h"
-#include "ForwardSetup.h"
 #include "Startup.h"
 #include <assert.h>
 #include <initializer_list>
@@ -104,30 +103,59 @@ int main() {
   m.sample(flat,{},0.2f);
   assert(m.mode == Mode::Still);
 
-  ForwardSetup setup;
-  auto slide = [&](int n, Vec a, Vec g = {}) {
-    while (n--) setup.sample({a,g,{}},0.01f);
-  };
-  slide(90,flat);
-  assert(setup.step == ForwardSetup::Step::Slide);
-  slide(10,flat,{50,0,0});
-  assert(setup.step == ForwardSetup::Step::Retry);
-  slide(90,flat);
-  slide(1,{0.14f,0,1});
-  slide(10,flat);
-  assert(setup.step == ForwardSetup::Step::Retry);
-  slide(90,flat);
-  slide(14,{0,0.12f,1});
-  slide(30,{0,-0.14f,1});
-  assert(setup.step == ForwardSetup::Step::Confirm && setup.direction.y > 0.99f);
-  m.reset(setup.direction);
-  feed(m,170);
+  // A short shake pauses the countdown, then it resumes from prior progress.
+  m = Motion{};
+  feed(m,90);
+  feed(m,10,flat,{0,0,-60});
+  assert(m.mode == Mode::Still && m.rotationGauge < -1);
+  assert(m.restRemaining() < 0.7f);
+  feed(m,80);
+  assert(m.mode == Mode::Ride && !m.travelKnown);
+  m.reset();
+  feed(m,50);
+  feed(m,30,{0.16f,0,1});
+  assert(m.accelerationGauge > 1 && !m.steady());
+  // Wobbling at a grip through alignment and a long wait. A bump or a
+  // brief reach must not teach the travel axis.
+  m.reset();
+  for (int i=0; i<4000; ++i) {
+    float phase = i*0.1f;
+    float pitch = 0.02f*sinf(phase);
+    m.sample({0.02f*cosf(phase),sinf(pitch),cosf(pitch)+0.025f*sinf(phase)},
+             {11.46f*cosf(phase),0,0},0.01f);
+    if (i>170) assert(m.mode == Mode::Ride && !m.travelKnown);
+  }
+  feed(m,7,{0.18f,0,1});
+  feed(m,50);
+  assert(!m.travelKnown);
+  feed(m,100,{0,0.085f,1});
+  assert(m.travelKnown && m.forward.y > 0.97f && m.mode == Mode::Accel);
   feed(m,50,{0,-0.17f,1});
   assert(m.mode == Mode::Brake);
+  feed(m,2000);
+  assert(m.travelKnown && m.mode == Mode::Ride);
+  m.reset();
+  feed(m,170);
+  feed(m,100,{-0.065f,0,1});
+  assert(m.travelKnown && m.forward.x < -0.99f);
   assert(light(Mode::Turn,249).g == 82 && light(Mode::Turn,250).r == 0);
   assert(light(Mode::Turn,500).r == 255 && light(Mode::Brake,10).g == 0);
   assert(light(Mode::Accel,100).r < light(Mode::Accel,500).r);
   assert(light(Mode::Fault,0).r == 0);
+  assert(stageLight(Mode::Still,0,true,false,false).b == 60);
+  assert(stageLight(Mode::Still,0,false,false,false).r == 55);
+  assert(stageLight(Mode::Still,0,false,true,false).g == 50);
+  RGB wait = stageLight(Mode::Ride,0,false,true,false);
+  assert(wait.r && wait.r == wait.b && wait.b == wait.g);
+  assert(stageLight(Mode::Ride,0,false,true,true).r == 0);
+  assert(stageLight(Mode::Turn,250,false,false,false).r == 0);
+  // A normal lift followed by a return to the bars must not set travel.
+  m = grip();
+  pitch(m,0,75);
+  feed(m,60,{0.966f,0,0.259f});
+  pitch(m,75,0);
+  feed(m,400);
+  assert(!m.travelKnown && m.mode == Mode::Ride);
   m = Motion{};
   Reading r{flat, {}, {0,24,-39}};
   for (int i=0;i<200;++i) m.sample(r,0.01f);
@@ -141,5 +169,5 @@ int main() {
   assert(!m.usingMag && m.mode == Mode::Turn);
   m.sample(flat,{},0.01f,{24,0,-39});
   assert(m.usingMag && m.mode == Mode::Turn);
-  puts("PASS: alignment, relative yaw, lift/drop, steering, vibration, drive, learning, timeout, lights and magnetometer fallback");
+  puts("PASS: grip gauges, wobble, automatic pull-away, relative yaw, lift/drop, steering, vibration, braking, stage lights and compass fallback");
 }

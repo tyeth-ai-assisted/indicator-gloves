@@ -45,19 +45,30 @@ inline RGB light(Mode m, uint32_t elapsed) {
   return {0, 0, 0};
 }
 
+inline RGB stageLight(Mode m, uint32_t elapsed, bool demo, bool steady, bool travelKnown) {
+  if (m == Mode::Still) {
+    if (demo) return {0,16,60};       // boot
+    return steady ? RGB{0,50,12} : RGB{55,0,55};
+  }
+  if (m == Mode::Ride && !travelKnown) return {18,18,18};
+  return light(m,elapsed);
+}
+
 class Motion {
  public:
   Mode mode = Mode::Still;
   float forwardG = 0, lateral = 0, elevation = 0;
   Vec forward = {1,0,0}; // signed starting direction in the mounted sensor frame
   Vec up = {}, barUp = {};
-  bool usingMag = false;
+  bool usingMag = false, travelKnown = false;
   float restRemaining() const { return fmaxf(0, 1.5f-still); }
-
-  void reset(Vec seed) {
-    *this = Motion();
-    forward = seed.unit();
+  // Signed dominant components for the two dashboard tracks. One unit
+  // from the centre is the edge of the accepted band.
+  float accelerationGauge = 0, rotationGauge = 0;
+  bool steady() const {
+    return fabsf(accelerationGauge) <= 1 && fabsf(rotationGauge) <= 1;
   }
+  void reset() { *this = Motion(); }
 
   void sample(const Reading &r, float dt) {
     sample(r.accelG, r.gyroDps, dt, r.fieldUt);
@@ -66,18 +77,22 @@ class Motion {
   // Accelerometer in g, angular rates in degrees/s, elapsed time in seconds.
   void sample(Vec a, Vec gyro, float dt, Vec field = {}) {
     if (!(dt > 0 && dt <= 0.15f && a.norm() < 16 && gyro.norm() < 4000)) {
-      reset(forward);
+      reset();
       return;
     }
-    if (mode == Mode::Still) {
-      align(a, gyro, dt, field);
-      return;
+    bool checking = mode == Mode::Still;
+    if (checking && !tracking) {
+      if (a.norm() < 0.5f) return;
+      up = a.unit();
+      initializeFrame(field);
+      tracking = true;
     }
-    gyro = gyro - bias;
+    if (!checking) gyro = gyro - bias;
     float rate = gyro.norm();
     // Don't pull gravity towards sustained braking or road shocks.
     float residual = (a-up).norm();
-    filter.setKp(residual < 0.055f ? 0.9f : 0.035f);
+    filter.setKp(checking ? (residual > 0.08f ? 0.35f : 2.5f)
+                          : (residual < 0.045f ? 0.9f : 0.035f));
     usingMag = fieldOK(field);
     if (usingMag)
       filter.update(gyro.x, gyro.y, gyro.z, a.x, a.y, a.z, field.x, field.y, field.z, dt);
@@ -86,6 +101,15 @@ class Motion {
     filter.getGravityVector(&up.x, &up.y, &up.z);
     Rotation q;
     filter.getQuaternion(&q.w, &q.v.x, &q.v.y, &q.v.z);
+
+    // Gravity follows the wrist. Small changes in pitch and roll do not
+    // look like translation. Average over bumps rather than testing peaks.
+    Vec linear = a-up;
+    updateGauges(linear,gyro,dt);
+    if (checking) {
+      align(gyro, dt, field);
+      return;
+    }
 
     // Track a local horizontal travel frame. Its heading follows gradual
     // steering, but freezes during a swing and while the hand is away.
@@ -143,6 +167,13 @@ class Motion {
     }
     Vec horizontal = q.apply(a-up).horizontal(vertical);
     smooth = smooth + (horizontal-smooth)*(dt/(0.085f+dt));
+    if (!travelKnown) {
+      // The first sustained movement from rest supplies the sign as well
+      // as the axis. No deadline, and a failed attempt leaves the grip set.
+      if (!pullAway(q, horizontal, rate, tilt, dt)) return;
+      side = vertical.cross(heading);
+      speeding = 0.15f;
+    }
     forwardG = smooth.dot(heading);
 
     // Learn the dominant line of coherent acceleration AND braking. Keep
@@ -178,10 +209,20 @@ class Motion {
   const static constexpr Vec vertical{0,0,1};
   Vec bias{}, heading{}, smooth{}, seedAxis{};
   Vec fieldRef{};
-  float still = 0, swing = 0, dwell = 0, release = 0, settle = 0, turnTime = 0;
+  float still = 0, moving = 0, swing = 0, dwell = 0, release = 0, settle = 0, turnTime = 0;
   float slowing = 0, speeding = 0, red = 0, noise = 0;
 
+  bool tracking = false;
+  Vec impulse{}, filteredAccel{}, filteredRate{};
+  float launchTime = 0, totalImpulse = 0;
+
+  void clearLaunch() {
+    impulse = {};
+    launchTime = totalImpulse = 0;
+  }
+
   void clearDrive() {
+    clearLaunch();
     smooth = {};
     forwardG = red = slowing = speeding = 0;
   }
@@ -197,16 +238,59 @@ class Motion {
            earth.x > 0 && fabsf(earth.y) < 0.5f*earth.x;
   }
 
-  void align(Vec a, Vec gyro, float dt, Vec field) {
-    if (fabsf(a.norm()-1) > 0.10f || gyro.norm() > 5 ||
-        (still > 0 && (a-up).norm() > 0.07f)) {
-      still = 0;
+  static float signedLevel(Vec v, float tolerance) {
+    float axis = fabsf(v.x) > fabsf(v.y) ? v.x : v.y;
+    if (fabsf(v.z) > fabsf(axis)) axis = v.z;
+    return copysignf(v.norm()/tolerance,axis);
+  }
+
+  void updateGauges(Vec linear, Vec gyro, float dt) {
+    float k = dt/(0.085f+dt);
+    filteredAccel = filteredAccel + (linear-filteredAccel)*k;
+    filteredRate = filteredRate + (gyro-filteredRate)*(dt/(0.030f+dt));
+    accelerationGauge = signedLevel(filteredAccel,0.065f);
+    rotationGauge = signedLevel(filteredRate,18.0f);
+  }
+
+  void align(Vec gyro, float dt, Vec field) {
+    // Pause through a wobble. Only prolonged movement erodes progress.
+    if (!steady()) {
+      moving += dt;
+      if (moving > 0.35f) still = fmaxf(0,still-2*dt);
       return;
     }
+    moving = 0;
     still += dt;
     bias = bias + (gyro-bias)*(dt/still);
-    up = up + (a-up)*(dt/still);
     if (still < 1.5f) return;
+    if (bias.norm() > 3) bias = {};
+    initializeFrame(field);
+    mode = Mode::Ride;
+  }
+
+  bool pullAway(Rotation q, Vec horizontal, float rate, float tilt, float dt) {
+    float strength = smooth.norm();
+    if (rate > 30 || tilt < 0.90f || strength < 0.032f ||
+        horizontal.norm() > 0.48f || smooth.dot(impulse) < 0) {
+      clearLaunch();
+      return false;
+    }
+    impulse = impulse + smooth*dt;
+    totalImpulse += strength*dt;
+    launchTime += dt;
+    if (launchTime < 0.34f || impulse.norm() < 0.021f) return false;
+    if (impulse.norm() < 0.85f*totalImpulse) {
+      clearLaunch();
+      return false;
+    }
+    heading = impulse.unit();
+    seedAxis = forward = q.inverse(heading).horizontal(barUp).unit();
+    travelKnown = true;
+    clearLaunch();
+    return true;
+  }
+
+  void initializeFrame(Vec field) {
     barUp = up = up.unit();
     Vec v = up.cross(vertical);
     float w = 1 + up.z;
@@ -214,6 +298,7 @@ class Motion {
     Rotation q = n < 0.001f ? Rotation{0,{1,0,0}} : Rotation{w/n,v*(1/n)};
     // Mahony's nine-axis update expects magnetic north along world +X.
     // Seed that yaw before recording the grip so it can't look like a swing.
+    fieldRef = {};
     Vec earth = q.apply(field);
     if (earth.norm() > 15 && earth.norm() < 80 &&
         earth.horizontal(vertical).norm() > 5) {
@@ -229,7 +314,6 @@ class Motion {
     if (projected.norm() < 0.3f) projected = Vec{1,0,0}.horizontal(up);
     seedAxis = forward = projected.unit();
     heading = q.apply(forward).horizontal(vertical).unit();
-    mode = Mode::Ride;
   }
 };
 } // namespace glove
