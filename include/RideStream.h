@@ -14,7 +14,7 @@ struct Record {
 };
 static_assert(sizeof(Record) == 20);
 
-constexpr uint32_t capacity = 1024;
+constexpr uint32_t capacity = 2048; // ~10 seconds at 200 Hz
 Record history[capacity];
 portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 uint32_t head, cursor, generation, retained;
