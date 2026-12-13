@@ -1,7 +1,8 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <Wire.h>
-#include "Motion.h"
+#include "ForwardSetup.h"
+#include "Startup.h"
 
 #ifdef GLOVE_NESSO
 #include <M5Unified.h>
@@ -29,15 +30,13 @@ using namespace glove;
 Motion motion;
 Preferences settings;
 Vec seed{1,0,0};
-Vec pendingForward{};
 Reading reading;
-enum class Guide { Off, Lift, Return };
-Guide guide = Guide::Off;
-uint32_t guideStart, stableSince;
-bool online, demo = false;
-uint32_t demoStart, lastGood, lastPoll, changed, noticeAt;
+Startup boot;
+ForwardSetup setupGuide;
+bool settingFront = false, online;
+uint32_t lastGood, lastPoll, changed, noticeAt;
 const char *notice = nullptr;
-const char *labels[] = {"HOLD STILL","RIDE","TURN","BRAKE","ACCEL","IMU ERROR"};
+const char *labels[] = {"HOLD STILL","READY","TURN","BRAKE","ACCEL","IMU ERROR"};
 
 const char *sensor() { return external ? externalName : "BMI270"; }
 
@@ -119,26 +118,30 @@ void message(const char *text) {
   noticeAt = millis();
 }
 
+
+
+void endSetup(const char *result) {
+  settingFront = false;
+  motion.reset(seed);
+  message(result);
+}
+
 void controls(uint32_t now) {
   int cmd = Serial.available() ? Serial.read() : 0;
 #ifdef GLOVE_NESSO
   M5.update();
-  if (M5.BtnA.wasClicked()) cmd = 'r';
-  if (M5.BtnA.wasHold()) cmd = 'f';
-  if (M5.BtnB.wasClicked()) cmd = 'd';
-  if (M5.BtnB.wasHold()) cmd = 's';
-  if (cmd == 's') {
-    guide = Guide::Off;
-    if (!external && !beginExternal()) {
-      message("No DSOW on Qwiic");
-      return;
+  bool wasActive = boot.active;
+  if (boot.consume(M5.BtnA.isPressed() || M5.BtnB.isPressed())) {
+    if (wasActive) {
+      motion.reset(seed);
+      lastGood = now;
+      message("DEMO ENDED");
     }
-    external = !external;
-    online = external || M5.Imu.getType() == m5::imu_bmi270;
-    demo = false;
-    recenter();
-    message(sensor());
+    return;
   }
+  if (M5.BtnA.wasClicked()) cmd = settingFront ? 'y' : 'r';
+  if (M5.BtnA.wasHold()) cmd = 'f';
+  if (M5.BtnB.wasClicked()) cmd = settingFront ? 'x' : 's';
 #endif
   if (cmd == 'i') {
     Serial.print("I2C");
@@ -148,111 +151,201 @@ void controls(uint32_t now) {
     }
     Serial.println();
   }
-  if (cmd == 'd') {
-    guide = Guide::Off;
-    demo = !demo;
-    demoStart = now;
-    notice = nullptr;
+  if (boot.active) {
+    if (cmd == 'x') {
+      boot.active = false;
+      motion.reset(seed);
+      lastGood = now;
+      message("DEMO ENDED");
+    }
+    return;
   }
-  if (cmd == 'r') {
-    guide = Guide::Off;
-    demo = false;
+  if (settingFront) {
+    if (cmd == 'x') endSetup("Setup cancelled");
+    if (cmd == 'y' && setupGuide.step == ForwardSetup::Step::Confirm) {
+      seed = setupGuide.direction;
+      bool saved = settings.putBytes(sensor(), &seed, sizeof(seed)) == sizeof(seed);
+      endSetup(saved ? "Forward saved" : "Session only");
+    }
+    return;
+  }
+#ifdef GLOVE_NESSO
+  if (cmd == 's') {
+    if (!external && !beginExternal()) {
+      message("No DSOW on Qwiic");
+      return;
+    }
+    external = !external;
+    online = external || M5.Imu.getType() == m5::imu_bmi270;
     recenter();
-    message("Hold at bars");
+    message(sensor());
   }
-  if (cmd == 'f' && online && now-lastGood < 150 && motion.mode != Mode::Still) {
-    demo = false;
-    guide = Guide::Lift;
-    guideStart = stableSince = now;
-    message("Tilt front edge up and hold");
+#endif
+  if (cmd == 'r') {
+    motion.reset(seed);
+    message("Grip reset");
+  }
+  if (cmd == 'f' && online && now-lastGood < 150) {
+    settingFront = true;
+    setupGuide = {};
+    message("Setup: hold still, then slide forward");
   }
 }
 
-void guideMount(uint32_t now) {
-  if (guide == Guide::Off) return;
-  if (now-guideStart > 15000 || now-lastGood > 150) {
-    guide = Guide::Off;
-    motion.reset(seed);
-    message("Setup ended / tap 1 at bars");
-    return;
+
+#ifdef GLOVE_NESSO
+// One fixed buffer, reused for three independently updated 45-pixel bands.
+M5Canvas band;
+uint16_t pixels[240*45];
+
+void drawBand(int row, const char *title, const char *detail = "", uint16_t colour = 0) {
+  static char previous[3][96]{};
+  char key[96];
+  snprintf(key, sizeof(key), "%s/%s/%u", title, detail, colour);
+  if (!strcmp(previous[row], key)) return;
+  strcpy(previous[row], key);
+  band.fillScreen(0x1083);
+  band.setTextColor(0xFFFF);
+  band.setTextDatum(middle_center);
+  if (row == 0) {
+    band.setTextSize(strlen(title) > 14 ? 1 : 2);
+    band.drawString(title, *detail ? 91 : 120, 22);
+    if (*detail) {
+      band.setTextSize(2);
+      band.setTextColor(0x77FE);
+      band.drawString(detail, 209, 22);
+    }
+  } else if (row == 1) {
+    band.fillRoundRect(4, 0, 232, 45, 7, colour);
+    band.setTextColor(colour == 0xF800 || colour == band.color565(255,82,0) ? 0 : 0xFFFF);
+    band.setTextSize(strlen(title) > 13 ? 2 : 3);
+    band.drawString(title, 120, 22);
+  } else {
+    band.setTextSize(1);
+    band.drawString(title, 120, 14);
+    band.drawString(detail, 120, 31);
   }
-  bool lifting = guide == Guide::Lift;
-  bool pose = lifting ? motion.up.horizontal(motion.barUp).norm() > 0.65f
-                      : motion.up.dot(motion.barUp) > 0.96f;
-  if (!pose || reading.gyroDps.norm() > 10 || fabsf(reading.accelG.norm()-1)>0.08f)
-    stableSince = now;
-  if (now-stableSince < 550) return;
-  if (lifting && motion.learnForward()) {
-    pendingForward = motion.forward;
-    motion.forward = seed;
-    guide = Guide::Return;
-    stableSince = now;
-    message("Return to grip and hold");
-  } else if (!lifting) {
-    seed = pendingForward;
-    bool saved = settings.putBytes(sensor(), &seed, sizeof(seed)) == sizeof(seed);
-    guide = Guide::Off;
-    motion.reset(seed);
-    message(saved ? "Forward saved" : "Session only");
-  }
+  band.pushSprite(&M5.Display, 0, row*45);
 }
+
+void backlight(bool on) {
+  static bool lit = true;
+  if (lit == on) return;
+  M5.Display.setBrightness(on ? 160 : 0);
+  lit = on;
+  // On the Nesso this is a binary output on the second I/O expander.
+  uint8_t bits;
+  if (Serial && M5.In_I2C.readRegister(0x44, 0x05, &bits, 1, 400000))
+    Serial.printf("%lu backlight=%d\n", (unsigned long)millis(), (bits>>6)&1);
+}
+
+void displayState(uint32_t now, Mode m, RGB c, bool transition) {
+  static bool turning = false, settling = false;
+  static uint32_t written = 0, lastStats = 0;
+  bool liveTurn = !boot.active && m == Mode::Turn;
+  bool hide = turning != liveTurn;
+  if (hide) backlight(false);
+  turning = liveTurn;
+  char info[40];
+  if (boot.active) {
+    unsigned t = boot.remainingTenths(now);
+    snprintf(info, sizeof(info), "%u.%us", t/10,t%10);
+    drawBand(0, m == Mode::Still ? "DEMO STARTING" : "DEMO", info);
+    // The timer must stay lit. Use a small separate swatch for the preview.
+    drawBand(1, m == Mode::Still ? "LIGHT TEST" : labels[int(m)], "", 0x2125);
+    static int swatch = -1;
+    int colour = band.color565(c.r,c.g,c.b);
+    if (transition || colour != swatch) {
+      M5.Display.fillRect(14, 51, 33, 33, colour);
+      swatch = colour;
+    }
+    drawBand(2, "Press front or rear to skip", "Live sensing starts automatically");
+  } else if (m == Mode::Fault) {
+    drawBand(0, sensor());
+    drawBand(1, "IMU ERROR");
+    drawBand(2, "Check the sensor connection", "Rear button changes IMU");
+  } else if (settingFront) {
+    using Step = ForwardSetup::Step;
+    auto step = setupGuide.step;
+    drawBand(0, "SET FORWARD");
+    if (step == Step::Confirm) {
+      drawBand(1, "GOT IT");
+      drawBand(2, "Return to your usual grip", "Front saves    Rear cancels");
+    } else if (step == Step::Slide) {
+      drawBand(1, "MOVE FORWARD");
+      drawBand(2, "Slide hand straight ahead 15 cm", "Keep wrist still    Rear cancels");
+    } else {
+      drawBand(1, "HOLD STILL");
+      drawBand(2, step == Step::Retry ? setupGuide.reason : "Rest in your normal grip",
+               "Wait for MOVE FORWARD    Rear cancels");
+    }
+  } else if (m == Mode::Still) {
+    unsigned t = (unsigned)ceilf(motion.restRemaining()*10);
+    snprintf(info, sizeof(info), "%u.%us", t/10, t%10);
+    drawBand(0, notice ? notice : "GET READY", info);
+    drawBand(1, "HOLD STILL");
+    drawBand(2, "Place hands on handlebars", "for 1.5 seconds");
+  } else if (liveTurn) {
+    if (transition) {
+      // Leave the LCD RAM untouched through every subsequent flash.
+      drawBand(0, sensor());
+      drawBand(1, "TURN", "", band.color565(255,82,0));
+      drawBand(2, "Return hand to grip to stop");
+    }
+  } else {
+    drawBand(0, sensor(), "LIVE");
+    uint16_t colour = m == Mode::Ride ? 0x2125 : band.color565(c.r,c.g,c.b);
+    drawBand(1, labels[int(m)], "", colour);
+    if (transition || now-lastStats >= 200) {
+      lastStats = now;
+      snprintf(info, sizeof(info), "%+.2fg   Side %+.2f   Hold front: set",
+               motion.forwardG, motion.lateral);
+      drawBand(2, notice && now-noticeAt < 2000 ? notice : "Front resets grip    Rear swaps IMU", info);
+    }
+  }
+  if (hide) {
+    written = millis();
+    settling = true;
+  }
+  // Let the panel scan the newly written image before showing it.
+  if (settling && millis()-written < 25) return;
+  settling = false;
+  backlight(!liveTurn || c.r != 0);
+}
+#endif
 
 void output(uint32_t now, Mode m) {
   static Mode previous = Mode::Fault;
-  static Guide previousGuide = Guide::Off;
-  static bool wasDemo = false;
-  bool transition = previous != m || wasDemo != demo || previousGuide != guide;
+  static bool wasDemo = false, wasSetting = false;
+  bool transition = previous != m || wasDemo != boot.active || wasSetting != settingFront;
   if (transition) {
-    previousGuide = guide;
+    wasDemo = boot.active;
+    wasSetting = settingFront;
     previous = m;
-    wasDemo = demo;
     changed = now;
   }
   RGB c = light(m, now-changed);
 #ifdef GLOVE_NESSO
-  static uint32_t lastDraw = 0;
-  if (!transition && now-lastDraw < 50) return;
-  lastDraw = now;
-  auto &lcd = M5.Display;
-  // Keep labels readable during the dark half of a flash.
-  uint16_t colour = lcd.color565(c.r,c.g,c.b);
-  if (m == Mode::Ride || m == Mode::Still || m == Mode::Fault) colour = 0x10E4;
-  static int previousColour = -1;
-  bool bright = c.r > 100;
-  lcd.setTextColor(bright ? 0 : 0xFFFF, colour);
-  lcd.setTextDatum(middle_center);
-  if (transition || previousColour != colour) {
-    previousColour = colour;
-    lcd.fillRoundRect(4, 4, 232, 90, 10, colour);
-    lcd.setTextSize(3);
-    lcd.drawString(guide == Guide::Lift ? "FRONT UP" :
-                   guide == Guide::Return ? "BACK TO GRIP" : labels[int(m)], 120, 39);
-  }
-  lcd.setTextSize(1);
-  char line[40];
-  snprintf(line, sizeof(line), "%s   %+.2fg   SIDE %+.2f",
-           demo ? "DEMO" : sensor(), motion.forwardG, motion.lateral);
-  lcd.drawString(line, 120, 71);
-  lcd.setTextColor(0xBDF7, 0);
-  lcd.setTextPadding(238);
-  bool guiding = guide != Guide::Off;
-  lcd.drawString(notice && (guiding || now-noticeAt < 2500) ? notice :
-                 "Tap 1 Reset grip   Tap 2 Test lights", 120, 107);
-  lcd.drawString(guiding ? "Tap 1 at grip to cancel" :
-                 "Hold 1 Set front   Hold 2 Swap IMU", 120, 123);
-  lcd.setTextPadding(0);
+  displayState(now, m, c, transition);
 #else
-  flora.setPixelColor(0,c.r,c.g,c.b);
-  flora.show();
+  static uint32_t lastPixel = 0;
+  uint32_t rgb = flora.Color(c.r,c.g,c.b);
+  if (lastPixel != rgb) {
+    flora.setPixelColor(0,rgb);
+    flora.show();
+    lastPixel = rgb;
+  }
 #endif
   static uint32_t lastReport = 0;
-  if (Serial && (transition || now-lastReport >= 200)) {
+  if (Serial && (transition || now-lastReport >= 100)) {
     lastReport = now;
     const Vec &accel = reading.accelG, &gyro = reading.gyroDps;
-    Serial.printf("%lu %s %s %s rgb=%u,%u,%u g=%+.3f side=%+.2f lift=%+.2f "
+    Serial.printf("%lu %s %s %s rgb=%u,%u,%u left=%u g=%+.3f side=%+.2f lift=%+.2f "
                   "a=%.3f,%.3f,%.3f gyro=%.2f,%.2f,%.2f axis=%.2f,%.2f,%.2f\n",
-                  (unsigned long)now, sensor(), demo ? "demo" : "live", labels[int(m)],
-                  c.r,c.g,c.b,motion.forwardG,motion.lateral,motion.elevation,
+                  (unsigned long)now, sensor(), boot.active ? "demo" : settingFront ? "setup" : "live",
+                  boot.active && m == Mode::Still ? "STARTING" : labels[int(m)],
+                  c.r,c.g,c.b,(unsigned)boot.remainingTenths(now),
+                  motion.forwardG,motion.lateral,motion.elevation,
                   accel.x,accel.y,accel.z,gyro.x,gyro.y,gyro.z,
                   motion.forward.x,motion.forward.y,motion.forward.z);
   }
@@ -261,9 +354,13 @@ void output(uint32_t now, Mode m) {
 void setup() {
   Serial.begin(115200);
   online = beginBoard();
+#ifdef GLOVE_NESSO
+  band.setBuffer(pixels, 240, 45, 16);
+#endif
   settings.begin("glove", false);
   recenter();
-  lastGood = millis();
+  lastGood = boot.start = millis();
+  if (online) output(boot.start, Mode::Still);
 }
 
 void loop() {
@@ -272,20 +369,28 @@ void loop() {
   lastPoll = now;
   controls(now);
   if (online && readMotion(reading)) {
-    motion.sample(reading, (now-lastGood)*0.001f);
+    float dt = (now-lastGood)*0.001f;
+    if (settingFront) {
+      auto previous = setupGuide.step;
+      setupGuide.sample(reading,dt);
+      if (setupGuide.step != previous) {
+        using Step = ForwardSetup::Step;
+        message(setupGuide.step == Step::Confirm ? "Front/y saves, rear/x cancels" :
+                setupGuide.step == Step::Slide ? "Slide straight ahead" : setupGuide.reason);
+      }
+    } else if (dt > 0) {
+      motion.sample(reading,dt);
+    }
     lastGood = now;
   }
-  guideMount(now);
-  Mode shown = guide == Guide::Off ? motion.mode : Mode::Still;
+  Mode shown = settingFront ? Mode::Still : motion.mode;
   if (!online || now-lastGood > 150) {
-    demo = false;
+    boot.active = false;
+    settingFront = false;
     shown = Mode::Fault;
-  } else if (demo) {
-    uint32_t elapsed = now-demoStart;
-    if (elapsed < 1800) shown = Mode::Accel;
-    else if (elapsed < 3600) shown = Mode::Brake;
-    else if (elapsed < 6600) shown = Mode::Turn;
-    else demo = false;
+  } else if (boot.active) {
+    if (boot.update(now)) shown = boot.phase(now);
+    else message("DEMO ENDED");
   }
   output(now, shown);
 }

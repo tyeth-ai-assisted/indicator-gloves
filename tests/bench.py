@@ -25,19 +25,18 @@ def check(lines, expected):
 
 def run(port, dsow):
     initial = collect(port, 3, b"i")
-    check(initial, "BMI270 live RIDE")
+    check(initial, "BMI270 live READY")
     check(initial, "I2C ")
     if dsow:
         try:
-            check(collect(port, 3, b"s"), "DSOW live RIDE")
+            check(collect(port, 3, b"s"), "DSOW live READY")
         finally:
             if any("DSOW live" in s for s in collect(port, 0.7)):
-                check(collect(port, 3, b"s"), "BMI270 live RIDE")
-    demo = collect(port, 7.5, b"d")
-    for expected in ("demo ACCEL rgb=42,42,42", "demo BRAKE rgb=255,0,0",
-                     "demo TURN rgb=255,82,0", "demo TURN rgb=0,0,0"):
-        check(demo, expected)
-    check(demo[-4:], "BMI270 live RIDE rgb=0,0,0")
+                check(collect(port, 3, b"s"), "BMI270 live READY")
+    live = collect(port, 1, b"d")
+    if any(" demo " in line for line in live):
+        raise RuntimeError("Legacy demo command rearmed the startup sequence")
+    check(live, "BMI270 live READY rgb=0,0,0")
 
 
 if __name__ == "__main__":

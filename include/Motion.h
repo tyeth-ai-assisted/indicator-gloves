@@ -52,15 +52,7 @@ class Motion {
   Vec forward = {1,0,0}; // signed starting direction in the mounted sensor frame
   Vec up = {}, barUp = {};
   bool usingMag = false;
-
-  // Tip the forward edge of the mounted board up from the riding posture.
-  // The change in gravity identifies forward even with an oblique mounting.
-  bool learnForward() {
-    Vec tip = up.horizontal(barUp);
-    if (mode == Mode::Still || tip.norm() < 0.55f) return false;
-    forward = tip.unit();
-    return true;
-  }
+  float restRemaining() const { return fmaxf(0, 1.5f-still); }
 
   void reset(Vec seed) {
     *this = Motion();
@@ -214,7 +206,7 @@ class Motion {
     still += dt;
     bias = bias + (gyro-bias)*(dt/still);
     up = up + (a-up)*(dt/still);
-    if (still < 1.0f) return;
+    if (still < 1.5f) return;
     barUp = up = up.unit();
     Vec v = up.cross(vertical);
     float w = 1 + up.z;

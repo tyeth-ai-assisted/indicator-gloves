@@ -1,5 +1,7 @@
 // Compiles the same Mahony filter and gesture logic as the firmware.
 #include "Motion.h"
+#include "ForwardSetup.h"
+#include "Startup.h"
 #include <assert.h>
 #include <initializer_list>
 #include <stdio.h>
@@ -11,7 +13,7 @@ void feed(Motion &m, int ticks, Vec a = flat, Vec g = {}) {
 }
 Motion grip() {
   Motion m;
-  feed(m,120);
+  feed(m,170);
   assert(m.mode == Mode::Ride);
   return m;
 }
@@ -23,10 +25,22 @@ void pitch(Motion &m, float from, float to) {
 }
 
 int main() {
+  Startup boot;
+  boot.start = 600;
+  assert(boot.remainingTenths(600) == 18 && boot.phase(600) == Mode::Still);
+  assert(boot.phase(800) == Mode::Accel && boot.phase(1100) == Mode::Brake);
+  assert(boot.phase(1400) == Mode::Turn && boot.remainingTenths(2399) == 1);
+  assert(!boot.update(2400) && !boot.update(601));
+  boot = {};
+  assert(boot.consume(true) && !boot.active);
+  assert(boot.consume(true) && boot.consume(false) && !boot.consume(false));
+  assert(!boot.update(500));
   Motion m;
+  feed(m,140);
+  assert(m.mode == Mode::Still && m.restRemaining() > 0);
   feed(m,150,flat,{0,20,0});
   assert(m.mode == Mode::Still);
-  feed(m,120,flat,{0,0,1});
+  feed(m,170,flat,{0,0,1});
   feed(m,2000,flat,{0,0,1});
   assert(m.mode == Mode::Ride && fabsf(m.lateral) < 0.01f);
 
@@ -90,15 +104,24 @@ int main() {
   m.sample(flat,{},0.2f);
   assert(m.mode == Mode::Still);
 
-  m = grip();
-  assert(!m.learnForward());
-  for (int i=1;i<=60;++i) {
-    float t = i*0.017453293f;
-    m.sample({0,sinf(t),cosf(t)},{100,0,0},0.01f);
-  }
-  assert(m.learnForward() && m.forward.y > 0.99f);
-  m.reset(m.forward);
-  feed(m,120);
+  ForwardSetup setup;
+  auto slide = [&](int n, Vec a, Vec g = {}) {
+    while (n--) setup.sample({a,g,{}},0.01f);
+  };
+  slide(90,flat);
+  assert(setup.step == ForwardSetup::Step::Slide);
+  slide(10,flat,{50,0,0});
+  assert(setup.step == ForwardSetup::Step::Retry);
+  slide(90,flat);
+  slide(1,{0.14f,0,1});
+  slide(10,flat);
+  assert(setup.step == ForwardSetup::Step::Retry);
+  slide(90,flat);
+  slide(14,{0,0.12f,1});
+  slide(30,{0,-0.14f,1});
+  assert(setup.step == ForwardSetup::Step::Confirm && setup.direction.y > 0.99f);
+  m.reset(setup.direction);
+  feed(m,170);
   feed(m,50,{0,-0.17f,1});
   assert(m.mode == Mode::Brake);
   assert(light(Mode::Turn,249).g == 82 && light(Mode::Turn,250).r == 0);

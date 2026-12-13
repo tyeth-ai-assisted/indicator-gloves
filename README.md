@@ -13,24 +13,38 @@ Treat this as a bench prototype. A wrist IMU measures hand motion. A pothole, a 
 
 ## Try it on the Nesso
 
-1. Hold the board still in your usual handlebar posture for a second at power-up. Wait for **RIDE**. Tap **1** to repeat at any time.
-2. For acceleration and braking, set forward once per sensor mounting. This resolves which sign means braking. Hold **1** for a second and release. At **FRONT UP**, tip the edge facing down the road upwards about 60° and pause. At **BACK TO GRIP**, return to your normal posture and hold still until **Forward saved**. Tap **1** in the grip to cancel. Setup times out after 15 seconds. On a desk, choose any edge as the front. Until configured the filter guesses sensor +X.
-3. Swing the board sideways in about half a second and hold it there. A level rotation works. Return to the grip or point the front edge down to cancel. Try an upward or diagonal sweep too. There's no target reach or specific elbow angle.
-4. For a colour check, tap **2**. The demo runs white, red and blinking orange for 6.6 seconds, then returns to live input. Another tap cancels it.
-5. For a bench check of acceleration, keep the board level and slide it briskly forward, then slow it to a stop. Check the signed g reading in the serial monitor. Very short movements are deliberately filtered out.
+At power-on **DEMO STARTING** appears with a countdown in the top right. The white, red and flashing orange preview runs for 1.8 seconds after the display initialises. It runs once per boot. Keep the sensor still and it can finish its initial alignment during the preview.
+
+**Press either user button to skip.** The screen says **DEMO ENDED** and prompts you to place your hands on the handlebars for 1.5 seconds. The countdown restarts if you move. On the bench just rest the sensor on the desk. The press and release are consumed. The separate hardware power/reset switch remains a power control.
+
+Once **READY** appears, swing the board sideways in about half a second and hold it there. A level rotation works. Return to the grip or point the forward edge down to cancel. Try an upward or diagonal sweep too. There's no target reach or specific elbow angle.
+
+During the preview, only a small swatch blinks, keeping the timer visible. During a real turn the firmware draws a fixed orange image once, then pulses the panel backlight. The whole display goes dark between flashes.
+
+### Optional direction setup
+
+For a bench check you can skip setup. The initial guess for forward is sensor +X. Set the direction once per mounting if you need reliable polarity for white and red.
+
+1. Hold the **front** button for a second, then release it. Start with the active sensor still, in its normal orientation.
+2. When **MOVE FORWARD** appears, slide the hand or loose sensor straight ahead about 15 cm. Keep the wrist angle unchanged. The direction comes from the start of the slide. The screen explains if you need to retry.
+3. At **GOT IT**, return to the normal grip. Tap the **front** button to save or the **rear** button to cancel. There is no timeout and no direction is saved without confirmation. Hold still for 1.5 seconds after leaving setup.
+
+To test, slide the sensor forward briskly then slow it to a stop. Watch the signed acceleration in the serial monitor. Short movements are deliberately filtered out.
 
 ### Sensor selection and USB controls
 
-The [Nesso](https://docs.m5stack.com/en/core/Arduino_Nesso_N1) boots on its internal BMI270. Connect the [Adafruit LSM6DSOW, product 6573](https://www.adafruit.com/product/6573) to the Qwiic port. Hold **2** to switch. Move the active sensor, which may be on the end of a cable. The LCD and serial output name the active sensor. Each has a separate saved forward direction. Switches and resets need a quiet second at the bars.
+The [Nesso](https://docs.m5stack.com/en/core/Arduino_Nesso_N1) boots on its internal BMI270. Connect the [Adafruit LSM6DSOW, product 6573](https://www.adafruit.com/product/6573) to Qwiic. Tap the rear user button in live mode to switch. Move the active sensor, which may be on the end of a cable. The LCD and serial output name the active sensor. Each has a separate saved forward direction.
 
 Send a single lowercase character at **115200 baud**. The QT Py uses USB for setup.
 
-| Key | Nesso | Action |
+| USB | Nesso | Action |
 | --- | --- | --- |
-| `r` | Tap 1 | Recenter and estimate gyro bias |
-| `f` | Hold 1 | Start guided forward setup from the grip |
-| `d` | Tap 2 | Toggle the timed demo |
-| `s` | Hold 2 | Switch BMI270 / DSOW on the Nesso |
+| `x` | Either user button during demo | Skip and start grip alignment |
+| `r` | Tap front in live mode | Recenter and estimate gyro bias |
+| `f` | Hold front in live mode | Start optional direction setup |
+| `y` | Tap front at GOT IT | Save the captured direction |
+| `x` | Tap rear during setup | Cancel setup |
+| `s` | Tap rear in live mode | Switch BMI270 / DSOW on the Nesso |
 | `i` | USB only | List addresses on the active I²C bus |
 
 The serial stream reports RGB, filtered longitudinal acceleration in g, sideways and vertical components of the rotated travel axis, accelerometer readings in g, gyro in degrees/s and estimated forward axis. A missing or invalid sample stream blanks the light after 150 ms. Check connections and reset if initial detection fails.
@@ -87,4 +101,4 @@ replay.exe
 
 [The tests](tests/replay.cpp) feed synthetic readings into the actual filter and decision code. They cover both sides, a stationary 20-second hold, gradual changes in course, hand drop, impacts, acceleration, braking, calibration, sample loss, compass interference and pixel timing. They do not validate road performance.
 
-For a USB bench check, close the serial monitor, boot on the BMI270 and keep both sensors still. With pyserial installed, run `python tests/bench.py COM26 --dsow`. Omit `--dsow` if the breakout is absent. This checks the live sensor names, I²C scan and demo RGB reports. It leaves the onboard sensor selected.
+For a USB bench check, close the serial monitor, boot on the BMI270 and keep both sensors still. With pyserial installed, run `python tests/bench.py COM26 --dsow`. Omit `--dsow` if the breakout is absent. This checks the live sensor names, I²C scan and that the demo cannot be rearmed over USB. It leaves the onboard sensor selected.
