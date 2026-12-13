@@ -6,6 +6,22 @@ A motion-controlled cycling light for the back of a glove. The Arduino Nesso N1 
 
 Start **Connect & record** on a 64-bit ARM Android 12+ phone with the glove powered on. Wait for **Recording** and a rising sample count. Use **Stop & save** and **Share CSV** when you finish. Bluetooth logging works independently of the grip check and direction learning.
 
+## Is 20 Hz enough?
+
+Keep the full ride and compare it offline. Build the replay tool after building the Nesso firmware. From a Visual Studio developer shell, run
+
+```powershell
+cl /std:c++17 /EHsc /Iinclude /I".pio/libdeps/nesso/Adafruit AHRS/src" tests/compare.cpp ".pio/libdeps/nesso/Adafruit AHRS/src/Adafruit_AHRS_Mahony.cpp" /Fe:compare.exe
+python tests/compare_test.py .\compare.exe
+.\compare.exe ride.csv > transitions.csv
+```
+
+The tool runs the actual Mahony filter and glove state machine four times. The output shows transitions at the original rate (0 in the rate column), 100, 50 and 20 Hz. Each lower rate uses a time-weighted average of every axis in consecutive windows. The 20 Hz case closes a window every 50 ms, even with a 208 Hz sensor. This simple boxcar smooths the signal but offers limited rejection of higher frequencies. A native low-rate sensor configuration may have a different filter response.
+
+Start recording before the initial grip check. The replay starts with an empty classifier. It resets at sensor switches, sequence gaps, clock discontinuities and intervals above 30 ms. The timeline sums valid device intervals and cannot recover time lost at a reboot. Button resets and firmware startup visuals are outside the replay. Compare the transitions with your own notes about intended signals. Agreement across rates alone cannot establish that a prediction was correct.
+
+In the synthetic 200 Hz trace the 20 Hz replay detected the same sustained acceleration, brake and turn, 30, 15 and 30 ms later respectively. All four rates ignored a separate 100 ms deceleration. Road performance still needs a labelled ride.
+
 ## FIFO experiment
 
 This branch uses the [BMI270 hardware FIFO](https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bmi270-ds000.PDF) at 200 Hz on the Nesso. M5Unified still starts the sensor. Each 12-byte frame contains one gyroscope and one accelerometer reading at matching rates. The filters run once per frame, the display shows the latest result, and the existing Android APK reads the same BLE format. The original polling build is available at tag `ride-log-v0.1`.
