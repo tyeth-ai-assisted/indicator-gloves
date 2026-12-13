@@ -1,0 +1,116 @@
+@using Microsoft.AspNetCore.Components.Web
+@using Android.Content
+@implements IDisposable
+<main>
+<header>
+    <svg width="36" height="32" viewBox="0 0 40 32" aria-hidden="true">
+        <path d="M2 18H10L15 5L22 27L28 12L32 18H38" fill="none" stroke="#ff9852" stroke-width="4" stroke-linejoin="round"/>
+    </svg>
+    <h1>Ride log</h1><small>INDICATOR GLOVES</small>
+</header>
+<section>
+    <div class="line"><strong class="@(s.Message == "Recording" ? "live" : "")">● &nbsp;@s.Message</strong><span>@s.Sensor</span></div>
+    <div class="clock">@TimeSpan.FromMilliseconds(s.Ms).ToString(@"mm\:ss")</div>
+    <div class="stats">
+        <div><b>@(s.Hz > 0 ? s.Hz.ToString() : "—")</b>Hz received</div>
+        <div><b>@s.Samples.ToString("N0")</b>Samples</div>
+        <div class="@(s.Lost > 0 ? "warn" : "")"><b>@s.Lost</b>Missing</div>
+    </div>
+    <div class="line detail"><span>Glove signal</span><b>@(s.Signal == "" ? "—" : s.Signal)</b></div>
+    <div class="line"><span>Forward estimate</span><b>@(s.Samples == 0 ? "—" : s.Forward.ToString("+0.00;-0.00;0.00") + " g")</b></div>
+    <div class="track"><i style="left:@(Math.Clamp(50 + s.Forward * 100, 1, 99).ToString("F1",System.Globalization.CultureInfo.InvariantCulture))%"></i></div>
+    <div class="line ends"><span>Brake</span><span>Accelerate</span></div>
+</section>
+<button class="primary @(s.Active ? "stop" : "")" disabled="@busy" @onclick="Toggle">
+    @(busy ? "Please wait…" : s.Active ? (s.Samples > 0 ? "Stop & save" : "Cancel") : "Connect & record")
+</button>
+<p>@(s.Active ? "Keep the glove nearby. Stop from here or the notification." : "Connects to the first nearby Glove IMU over Bluetooth.")</p>
+@if (s.Pauses > 0) { <p class="warn">@s.Pauses timing gaps or clock resets. Check interval_us in the CSV.</p> }
+@if (error != null) { <p class="warn">@error</p> }
+<h2>Saved rides</h2>
+@if (files.Length == 0) { <p>Your rides stay on this phone. Share a CSV after recording.</p> }
+@foreach (var f in files)
+{
+    <div class="line ride">
+        <div>@f.CreationTime.ToString("ddd d MMM · HH:mm")<small>@((f.Length / 1048576d).ToString("0.00")) MB</small></div>
+        <button @onclick="() => Export(f)">Share CSV</button>
+    </div>
+}
+</main>
+@code {
+    Reading s = RideService.State;
+    bool busy;
+    string? error;
+    FileInfo[] files = [];
+    readonly PeriodicTimer timer = new(TimeSpan.FromMilliseconds(250));
+
+    protected override void OnInitialized()
+    {
+        Refresh();
+        _ = Observe();
+    }
+    void Refresh()
+    {
+        var dir = new DirectoryInfo(RideService.Folder);
+        if (dir.Exists)
+            files = dir.GetFiles("ride-*.csv").Where(f => f.FullName != RideService.CurrentFile)
+                .OrderByDescending(f => f.Name).ToArray();
+    }
+    async Task Observe()
+    {
+        while (await timer.WaitForNextTickAsync())
+        {
+            var next = RideService.State;
+            if (next == s) continue;
+            await InvokeAsync(() => {
+                bool saved = s.Active && !next.Active;
+                s = next;
+                if (saved) Refresh();
+                StateHasChanged();
+            });
+        }
+    }
+
+    async Task Toggle()
+    {
+        busy = true;
+        error = null;
+        try
+        {
+            var context = Android.App.Application.Context;
+            var intent = new Intent(context, typeof(RideService));
+            if (s.Active) context.StartService(intent.SetAction("stop"));
+            else
+            {
+                var access = await MainThread.InvokeOnMainThreadAsync(() => Permissions.RequestAsync<Nearby>());
+                if (access != PermissionStatus.Granted) { error = "Allow Nearby devices in Android settings to record."; return; }
+                if (OperatingSystem.IsAndroidVersionAtLeast(33))
+                    await MainThread.InvokeOnMainThreadAsync(() => Permissions.RequestAsync<Permissions.PostNotifications>());
+                context.StartForegroundService(intent);
+            }
+            await Task.Delay(400);
+            s = RideService.State;
+            if (!s.Active) Refresh();
+        }
+        catch (Exception ex) { error = ex.Message; }
+        finally { busy = false; }
+    }
+
+    sealed class Nearby : Permissions.BasePlatformPermission
+    {
+        public override (string androidPermission, bool isRuntime)[] RequiredPermissions =>
+            [(Android.Manifest.Permission.BluetoothScan, true), (Android.Manifest.Permission.BluetoothConnect, true)];
+    }
+
+    async Task Export(FileInfo file)
+    {
+        try
+        {
+            var copy = Path.Combine(FileSystem.CacheDirectory, file.Name);
+            File.Copy(file.FullName, copy, true);
+            await Share.Default.RequestAsync(new ShareFileRequest("Ride data", new ShareFile(copy, "text/csv")));
+        }
+        catch (Exception ex) { error = ex.Message; }
+    }
+    public void Dispose() => timer.Dispose();
+}

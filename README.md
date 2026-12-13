@@ -2,6 +2,10 @@
 
 A motion-controlled cycling light for the back of a glove. The Arduino Nesso N1 uses its screen as a big test pixel. The QT Py builds drive the onboard RGB LED and one external FLORA NeoPixel. All three builds use the same motion code.
 
+**Android ride recorder** · [Install the test APK](https://github.com/tyeth-ai-assisted/indicator-gloves/releases/download/ride-log-v0.1/Glove-Ride-Log.apk) · [Recording guide and BLE format](RideLog/README.md)
+
+Start **Connect & record** on a 64-bit ARM Android 12+ phone with the glove powered on. Wait for **Recording** and a rising sample count. Use **Stop & save** and **Share CSV** when you finish. Bluetooth logging works independently of the grip check and direction learning.
+
 | Motion | Light |
 | --- | --- |
 | Swing the hand sideways or raise it, then hold | Orange, 250 ms on / 250 ms off |

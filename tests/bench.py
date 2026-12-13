@@ -24,6 +24,8 @@ def check(lines, expected):
 
 
 def run(port, dsow):
+    # USB-JTAG can reset the board on open. Let the sketch start before 'i'.
+    collect(port, 2)
     initial = collect(port, 3, b"i")
     check(initial, "BMI270 live READY")
     check(initial, "I2C ")
@@ -57,5 +59,5 @@ if __name__ == "__main__":
     parser.add_argument("port")
     parser.add_argument("--dsow", action="store_true")
     args = parser.parse_args()
-    with serial.Serial(args.port, 115200, timeout=0.25) as board:
+    with serial.Serial(args.port, 115200, timeout=0.25, write_timeout=2) as board:
         run(board, args.dsow)

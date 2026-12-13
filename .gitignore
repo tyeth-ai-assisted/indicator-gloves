@@ -3,3 +3,10 @@
 *.log
 *.exe
 *.obj
+bin/
+obj/
+*.apk
+*.keystore
+*.jks
+*.ride
+*.csv

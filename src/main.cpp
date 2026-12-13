@@ -2,6 +2,7 @@
 #include <Wire.h>
 #include "Motion.h"
 #include "Startup.h"
+#include "RideStream.h"
 
 #ifdef GLOVE_NESSO
 #include <M5Unified.h>
@@ -30,7 +31,7 @@ Motion motion;
 Reading reading;
 Startup boot;
 bool online;
-uint32_t lastGood, lastPoll, changed, noticeAt;
+uint32_t lastGood, lastPoll, changed, noticeAt, sampleCount;
 const char *notice = nullptr;
 const char *labels[] = {"HOLD STILL","READY","TURN","BRAKE","ACCEL","IMU ERROR"};
 
@@ -65,6 +66,9 @@ bool beginBoard() {
   M5.Display.fillScreen(0);
   M5.BtnA.setHoldThresh(900);
   M5.BtnB.setHoldThresh(900);
+  uint8_t config[4]{};
+  if (M5.In_I2C.readRegister(0x68, 0x40, config, 4, 400000))
+    Serial.printf("BMI270 config %02X %02X %02X %02X\n",config[0],config[1],config[2],config[3]);
   Serial.printf("board=%d imu=%d LCD=%dx%d\n", int(M5.getBoard()),
                 int(M5.Imu.getType()), M5.Display.width(), M5.Display.height());
   return M5.getBoard() == m5::board_t::board_ArduinoNessoN1 &&
@@ -83,7 +87,14 @@ bool readMotion(Reading &r) {
   if (external) {
     sensors_event_t a{}, g{}, t{};
     bus.beginTransmission(address);
-    if (bus.endTransmission() || !imu.getEvent(&a, &g, &t)) return false;
+#ifdef GLOVE_MPU6050
+    if (bus.endTransmission()) return false;
+#else
+    bus.write(0x1e); // STATUS_REG. Only sample when both channels are fresh.
+    if (bus.endTransmission(false) || bus.requestFrom(address, size_t(1)) != 1 ||
+        (bus.read() & 3) != 3) return false;
+#endif
+    if (!imu.getEvent(&a, &g, &t)) return false;
     accel = Vec{a.acceleration.x,a.acceleration.y,a.acceleration.z}*(1/9.80665f);
     gyro = Vec{g.gyro.x,g.gyro.y,g.gyro.z}*57.29578f;
   }
@@ -349,7 +360,7 @@ void output(uint32_t now, Mode m) {
     lastReport = now;
     const Vec &accel = reading.accelG, &gyro = reading.gyroDps;
     Serial.printf("%lu %s %s %s rgb=%u,%u,%u left=%u g=%+.3f side=%+.2f lift=%+.2f "
-                  "a=%.3f,%.3f,%.3f gyro=%.2f,%.2f,%.2f axis=%.2f,%.2f,%.2f accGauge=%+.2f rotGauge=%+.2f grip=%.2f learned=%d\n",
+                  "a=%.3f,%.3f,%.3f gyro=%.2f,%.2f,%.2f axis=%.2f,%.2f,%.2f accGauge=%+.2f rotGauge=%+.2f grip=%.2f learned=%d samples=%lu\n",
                   (unsigned long)now, sensor(), boot.active ? "demo" : "live",
                   boot.active && m == Mode::Still ? "STARTING" :
                   m == Mode::Ride && motion.travelKnown ? "RIDING" : labels[int(m)],
@@ -357,7 +368,7 @@ void output(uint32_t now, Mode m) {
                   motion.forwardG,motion.lateral,motion.elevation,
                   accel.x,accel.y,accel.z,gyro.x,gyro.y,gyro.z,
                   motion.forward.x,motion.forward.y,motion.forward.z, motion.accelerationGauge,
-                  motion.rotationGauge, motion.restRemaining(), int(motion.travelKnown));
+                  motion.rotationGauge, motion.restRemaining(), int(motion.travelKnown), (unsigned long)sampleCount);
   }
 }
 
@@ -370,17 +381,31 @@ void setup() {
   motion.reset();
   lastGood = boot.start = millis();
   if (online) output(boot.start, Mode::Still);
+  if (xTaskCreate(ride::run, "ride", 6144, nullptr, 1, nullptr) != pdPASS)
+    Serial.println("BLE task failed");
 }
 
 void loop() {
   uint32_t now = millis();
-  if (now-lastPoll < 10) { delay(1); return; }
+#ifdef GLOVE_MPU6050
+  constexpr unsigned pollMs = 10, source = 2;
+#else
+  constexpr unsigned pollMs = 2, source = 1;
+#endif
+  if (now-lastPoll < pollMs) { delay(1); return; }
   lastPoll = now;
-  controls(now);
-  if (online && readMotion(reading)) {
-    float dt = (now-lastGood)*0.001f;
+  static uint32_t lastControls, lastUs;
+  if (now-lastControls >= 10) { lastControls = now; controls(now); }
+  Reading next;
+  bool fresh = online && readMotion(next);
+  if (fresh) {
+    reading = next;
+    uint32_t us = micros();
+    float dt = lastUs ? (us-lastUs)*1e-6f : .01f;
+    lastUs = us;
     if (dt > 0) motion.sample(reading,dt);
     lastGood = now;
+    ++sampleCount;
   }
   Mode shown = motion.mode;
   if (!online || now-lastGood > 150) {
@@ -390,5 +415,7 @@ void loop() {
     if (boot.update(now)) shown = boot.phase(now);
     else message("DEMO ENDED");
   }
-  output(now, shown);
+  if (fresh) ride::capture(lastUs, reading, external ? source : 0, shown,
+                           motion.travelKnown, boot.active, motion.forwardG);
+  if (fresh || shown == Mode::Fault || boot.active) output(now, shown);
 }
