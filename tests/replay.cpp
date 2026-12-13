@@ -46,6 +46,17 @@ int main() {
   auto frame = fifo::bmi270(bosch);
   assert(frame.accelG.x == -1 && frame.accelG.y == 1);
   assert(frame.gyroDps.x == 1000 && frame.gyroDps.y == -1000);
+  const uint8_t invensense[] = {0xe0,0, 0,0, 0x20,0, 0x0c,0xd0, 0,0, 0,0};
+  frame = fifo::mpu6050(invensense);
+  assert(frame.accelG.x == -1 && frame.accelG.z == 1);
+  assert(fabsf(frame.gyroDps.x - 100) < 0.001f);
+  uint8_t st[] = {0x0a, 0x9c,0xff, 0,0, 0,0, 0x12, 0,0, 0,0, 0,0x20};
+  assert(fifo::dsow(st, frame));
+  assert(fabsf(frame.accelG.z - 1) < 0.001f && fabsf(frame.gyroDps.x + 3.5f) < 0.001f);
+  st[7] = 0x14;
+  assert(!fifo::dsow(st, frame)); // different time slots
+  st[7] = st[0];
+  assert(!fifo::dsow(st, frame)); // duplicate gyro
   fifo::Clock clock;
   // Ten frames queued across micros() wrap, split into two bus reads.
   uint32_t end = 20000;

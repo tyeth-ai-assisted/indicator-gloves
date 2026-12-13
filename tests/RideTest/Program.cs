@@ -15,6 +15,28 @@ static byte[] Sample(int n, byte sensor = 0)
     data[19] = 241;
     return data;
 }
+foreach (int hz in new[] { 200, 208 })
+{
+    using var buffer = new MemoryStream();
+    using var fifo = new RideWriter(buffer);
+    for (int n = 0; n < hz*1200; n += 12)
+    {
+        var burst = new byte[240];
+        for (int j = 0; j < 12; ++j)
+        {
+            var frame = Sample(n+j, (byte)(hz == 208 ? 1 : 0));
+            uint us = unchecked(0xffff0000u + (uint)((n+j)*1000000L/hz));
+            BinaryPrimitives.WriteUInt32LittleEndian(frame, us);
+            frame.CopyTo(burst, j*20);
+        }
+        fifo.Append(burst, n*1000L/hz, 1);
+        if (n % hz == 0) fifo.Flush();
+    }
+    fifo.Flush();
+    Check(fifo.Count == hz*1200 && fifo.Lost == 0 && fifo.Pauses == 0);
+    Console.WriteLine($"20 min at {hz} Hz, {fifo.Count} rows, {buffer.Length} CSV bytes");
+}
+
 using var stream = new MemoryStream();
 using var ride = new RideWriter(stream);
 var key = ride.Request;

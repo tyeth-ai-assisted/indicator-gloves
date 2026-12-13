@@ -24,6 +24,22 @@ inline Reading bmi270(const uint8_t *frame) {
   return {xyz(frame+6, 1.f/4096), xyz(frame, 2000.f/32768)};
 }
 
+inline Reading mpu6050(const uint8_t *frame) {
+  // MPU6050 writes big-endian acceleration followed by gyro.
+  uint8_t little[12];
+  for (int i=0; i<12; ++i) little[i] = frame[i^1];
+  return {xyz(little, 1.f/8192), xyz(little+6, 1.f/32.8f)};
+}
+inline bool dsow(const uint8_t *frame, Reading &reading) {
+  const uint8_t *a = frame, *g = frame+7;
+  if ((a[0] >> 3) == 1) { g = frame; a = frame+7; }
+  // Uncompressed gyro tag 1 and accelerometer tag 2 in the same time slot.
+  if ((g[0] >> 3) != 1 || (a[0] >> 3) != 2 || ((a[0]^g[0]) & 6))
+    return false;
+  reading = {xyz(a+1, .000122f), xyz(g+1, .035f)};
+  return true;
+}
+
 // Host microsecond estimates. Use FIFO depth to date the oldest sample, then
 // follow the sensor cadence. Correct oscillator drift slowly instead of
 // giving a whole burst the timestamp of its I2C transaction.
