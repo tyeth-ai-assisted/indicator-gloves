@@ -28,7 +28,7 @@ Use the sensor clock for analysis. The dashboard shows **received** Hz, which ca
 | gx_dps, gy_dps, gz_dps | Angular rates in degrees per second in the driver coordinate frame |
 | state, learned, demo, forward_g | Firmware prediction, direction learned flag, startup demo flag and signed longitudinal estimate. Ignore the estimate until learned. Predictions are not ground truth. |
 
-For replay, split at sensor changes, clock resets and significant gaps. Resample by elapsed time and apply a low-pass filter before downsampling. There is no interpolation or synthetic filling on capture. Rates reflect driver reads, including sensor bandwidth limits and scheduling delays. The Nesso reads paired 200 Hz BMI270 frames from hardware FIFO. Timestamps are estimates based on FIFO depth, nominal period and the ESP32 clock with bounded drift correction. They are independent of USB and BLE arrival times. The DSOW uses 104 Hz for both channels and checks both data-ready flags. The MPU6050 build polls at about 100 Hz with the existing 21 Hz low-pass filter. A 1 kHz test would require revisiting sensor configuration, FIFO handling, timestamps and link throughput.
+For replay, split at sensor changes, clock resets and significant gaps. Resample by elapsed time and apply a low-pass filter before downsampling. There is no interpolation or synthetic filling on capture. Rates reflect driver reads, including sensor bandwidth limits and scheduling delays. The Nesso reads paired 200 Hz BMI270 frames from hardware FIFO. Timestamps are estimates based on FIFO depth, nominal period and the ESP32 clock with bounded drift correction. They are independent of USB and BLE arrival times. The DSOW batches both channels at 208 Hz. The MPU6050 uses a 200 Hz sample clock with its 44 Hz low-pass filter. Both use the same FIFO time reconstruction. A 1 kHz test would require revisiting sensor configuration, FIFO handling, timestamps and link throughput.
 
 ## BLE v1
 
@@ -57,6 +57,6 @@ Keep these UUIDs and scales stable for other boards. Use another characteristic 
 
 From the repository root with the .NET 11 Android workload, MAUI packages and Android SDK installed, run `dotnet publish RideLog -c Release`. The installable file is under `RideLog/bin/Release/net11.0-android/android-arm64/publish/*-Signed.apk`.
 
-- `dotnet run --project tests/RideTest -c Release` checks the CSV writer with 120,000 samples, counter wraps, packet gaps and reconnect data.
+- `dotnet run --project tests/RideTest -c Release` checks the CSV writer at 100, 200 and 208 Hz for 20 simulated minutes each, counter wraps, packet gaps and reconnect data.
 - `python tests/rates.py COM26` measures acquisition over USB with both Nesso sensors. Substitute the board's port. Requires pyserial.
 - `python tests/ble.py` uses bleak to connect twice and check continuity through a short disconnect. Disconnect the phone first.

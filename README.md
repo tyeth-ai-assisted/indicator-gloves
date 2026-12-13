@@ -12,6 +12,8 @@ This branch uses the [BMI270 hardware FIFO](https://www.bosch-sensortec.com/medi
 
 On USB, `samples` counts processed pairs, `peak` is the deepest observed queue in pairs, and `fifoErrors` counts failed drains including overflow recovery. A failed drain discards the ambiguous batch and resets grip and timing. Check time gaps in the CSV too. The BLE sequence only counts captured records and cannot measure frames lost inside a sensor.
 
+The external sensors use Adafruit's drivers for initialization and range settings. The [LSM6DSOW](https://www.adafruit.com/product/6573) uses paired 208 Hz accelerometer and gyro words with [DSOX-style FIFO tags](https://www.st.com/resource/en/datasheet/lsm6dsox.pdf). The [MPU6050](https://invensense.tdk.com/wp-content/uploads/2015/02/MPU-6000-Register-Map.pdf) uses 200 Hz big-endian frames with acceleration first. The reader flushes the queue on a sensor change. Run `python tests/rates.py COM26` with both IMUs resting to check rate, gravity, gyro and FIFO errors through a round trip.
+
 | Motion | Light |
 | --- | --- |
 | Swing the hand sideways or raise it, then hold | Orange, 250 ms on / 250 ms off |

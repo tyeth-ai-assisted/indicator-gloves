@@ -4,6 +4,7 @@
 #include "Startup.h"
 #include "RideStream.h"
 #include "Acquisition.h"
+#include "ExternalFifo.h"
 
 #ifdef GLOVE_NESSO
 #include "BmiFifo.h"
@@ -28,6 +29,7 @@ uint8_t address;
 
 using namespace glove;
 
+fifo::ExternalFifo breakout(bus);
 Motion motion;
 Reading reading;
 Startup boot;
@@ -52,16 +54,17 @@ bool beginExternal() {
   if (!imu.begin(address, &bus) && !imu.begin(++address, &bus)) return false;
   imu.setAccelerometerRange(MPU6050_RANGE_4_G);
   imu.setGyroRange(MPU6050_RANGE_1000_DEG);
-  imu.setFilterBandwidth(MPU6050_BAND_21_HZ);
+  imu.setFilterBandwidth(MPU6050_BAND_44_HZ);
+  imu.setSampleRateDivisor(4); // filtered 1 kHz clock / 5
 #else
   address = 0x6A;
   if (!imu.begin_I2C(address, &bus) && !imu.begin_I2C(++address, &bus)) return false;
-  imu.setAccelDataRate(LSM6DS_RATE_104_HZ);
-  imu.setGyroDataRate(LSM6DS_RATE_104_HZ);
+  imu.setAccelDataRate(LSM6DS_RATE_208_HZ);
+  imu.setGyroDataRate(LSM6DS_RATE_208_HZ);
   imu.setAccelRange(LSM6DS_ACCEL_RANGE_4_G);
   imu.setGyroRange(LSM6DS_GYRO_RANGE_1000_DPS);
 #endif
-  return true;
+  return breakout.begin(address);
 }
 
 bool beginBoard() {
@@ -85,26 +88,6 @@ bool beginBoard() {
   flora.show();
   return beginExternal();
 #endif
-}
-
-bool readMotion(Reading &r) {
-  r = {};
-  Vec &accel = r.accelG, &gyro = r.gyroDps;
-  if (external) {
-    sensors_event_t a{}, g{}, t{};
-    bus.beginTransmission(address);
-#ifdef GLOVE_MPU6050
-    if (bus.endTransmission()) return false;
-#else
-    bus.write(0x1e); // STATUS_REG. Only sample when both channels are fresh.
-    if (bus.endTransmission(false) || bus.requestFrom(address, size_t(1)) != 1 ||
-        (bus.read() & 3) != 3) return false;
-#endif
-    if (!imu.getEvent(&a, &g, &t)) return false;
-    accel = Vec{a.acceleration.x,a.acceleration.y,a.acceleration.z}*(1/9.80665f);
-    gyro = Vec{g.gyro.x,g.gyro.y,g.gyro.z}*57.29578f;
-  }
-  return accel.norm() > 0.01f && accel.norm() < 16 && gyro.norm() < 4000;
 }
 
 void message(const char *text) {
@@ -387,11 +370,7 @@ bool drain(fifo::Batch &batch) {
 #ifdef GLOVE_NESSO
   if (!external) return fifo::BmiFifo::drain(batch);
 #endif
-  if (readMotion(batch.frames[0])) {
-    batch.observed = micros();
-    batch.pending = batch.count = 1;
-  }
-  return true;
+  return breakout.drain(batch);
 }
 
 void loop() {
@@ -401,7 +380,7 @@ void loop() {
 #else
   constexpr unsigned source = 1;
 #endif
-  unsigned pollMs = external && source == 1 ? 2 : 10;
+  constexpr unsigned pollMs = 10;
   if (!backlog && now-lastPoll < pollMs) { delay(1); return; }
   lastPoll = now;
   static uint32_t lastControls;
@@ -414,20 +393,22 @@ void loop() {
     resetTiming();
     motion.reset();
 #ifdef GLOVE_NESSO
-    online = fifo::BmiFifo::begin();
+    if (!external) online = fifo::BmiFifo::begin();
+    else
 #endif
-    return;
+      online = breakout.begin(address);
+    batch = {};
   }
   if (batch.pending > peakDepth) peakDepth = batch.pending;
   backlog = batch.pending > batch.count;
-  if (batch.count && batch.hz)
+  if (batch.count)
     sampleClock.begin(batch.observed, batch.pending, batch.hz);
 
   if (boot.active && !boot.update(now)) message("DEMO ENDED");
   Mode shown = motion.mode;
   for (unsigned i=0; i<batch.count; ++i) {
-    uint32_t us = batch.hz ? sampleClock.next() : batch.observed;
-    float dt = haveTime ? (us-lastUs)*1e-6f : (batch.hz ? 1.f/batch.hz : .01f);
+    uint32_t us = sampleClock.next();
+    float dt = haveTime ? (us-lastUs)*1e-6f : 1.f/batch.hz;
     haveTime = true;
     lastUs = us;
     reading = batch.frames[i];
