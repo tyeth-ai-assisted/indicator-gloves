@@ -82,7 +82,8 @@ class Motion {
     }
     bool checking = mode == Mode::Still;
     if (checking && !tracking) {
-      if (a.norm() < 0.5f) return;
+      // A saturated first FIFO frame or a large bump cannot establish up.
+      if (a.norm() < 0.5f || a.norm() > 1.5f) return;
       up = a.unit();
       initializeFrame(field);
       tracking = true;

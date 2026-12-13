@@ -42,6 +42,11 @@ void pitch(Motion &m, float from, float to) {
 }
 
 int main() {
+  Motion startup;
+  startup.sample({-8,-8,-8}, {-2000,-2000,-2000}, .005f);
+  for (int i=0; i<320; ++i) startup.sample(flat,{},.005f);
+  assert(startup.mode == Mode::Ride);
+
   const uint8_t bosch[] = {0,64, 0,192, 0,0, 0,240, 0,16, 0,0};
   auto frame = fifo::bmi270(bosch);
   assert(frame.accelG.x == -1 && frame.accelG.y == 1);
