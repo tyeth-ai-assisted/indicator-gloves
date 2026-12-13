@@ -20,8 +20,12 @@ class BmiFifo {
     // filtered paths, no decimation. Stop on full, no AUX/time/header.
     if (!write(0x49, 0x00) || !write(0x40, 0xa9) || !write(0x41, 2) ||
         !write(0x42, 0xa9) || !write(0x43, 0) || !write(0x45, 0x88) ||
-        !write(0x48, 0x01) || !write(0x49, 0xc0) || !write(0x7e, 0xb0))
+        !write(0x48, 0x01) || !write(0x49, 0xc0))
       return false;
+    // The first frames after an ODR change can contain startup transients.
+    // Never use these to seed the grip's initial gravity vector.
+    delay(50);
+    if (!write(0x7e, 0xb0)) return false;
     delay(2);
     uint8_t conf;
     return read(0x49, &conf, 1) && conf == 0xc0;
