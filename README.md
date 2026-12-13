@@ -6,6 +6,12 @@ A motion-controlled cycling light for the back of a glove. The Arduino Nesso N1 
 
 Start **Connect & record** on a 64-bit ARM Android 12+ phone with the glove powered on. Wait for **Recording** and a rising sample count. Use **Stop & save** and **Share CSV** when you finish. Bluetooth logging works independently of the grip check and direction learning.
 
+## FIFO experiment
+
+This branch uses the [BMI270 hardware FIFO](https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bmi270-ds000.PDF) at 200 Hz on the Nesso. M5Unified still starts the sensor. Each 12-byte frame contains one gyroscope and one accelerometer reading at matching rates. The filters run once per frame, the display shows the latest result, and the existing Android APK reads the same BLE format. The original polling build is available at tag `ride-log-v0.1`.
+
+On USB, `samples` counts processed pairs, `peak` is the deepest observed queue in pairs, and `fifoErrors` counts failed drains including overflow recovery. A failed drain discards the ambiguous batch and resets grip and timing. Check time gaps in the CSV too. The BLE sequence only counts captured records and cannot measure frames lost inside a sensor.
+
 | Motion | Light |
 | --- | --- |
 | Swing the hand sideways or raise it, then hold | Orange, 250 ms on / 250 ms off |

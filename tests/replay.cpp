@@ -1,6 +1,7 @@
 // Compiles the same Mahony filter and gesture logic as the firmware.
 #include "Motion.h"
 #include "Startup.h"
+#include "Acquisition.h"
 #include <assert.h>
 #include <initializer_list>
 #include <stdio.h>
@@ -41,6 +42,37 @@ void pitch(Motion &m, float from, float to) {
 }
 
 int main() {
+  Motion startup;
+  startup.sample({-8,-8,-8}, {-2000,-2000,-2000}, .005f);
+  for (int i=0; i<320; ++i) startup.sample(flat,{},.005f);
+  assert(startup.mode == Mode::Ride);
+
+  const uint8_t bosch[] = {0,64, 0,192, 0,0, 0,240, 0,16, 0,0};
+  auto frame = fifo::bmi270(bosch);
+  assert(frame.accelG.x == -1 && frame.accelG.y == 1);
+  assert(frame.gyroDps.x == 1000 && frame.gyroDps.y == -1000);
+  fifo::Clock clock;
+  // Ten frames queued across micros() wrap, split into two bus reads.
+  uint32_t end = 20000;
+  clock.begin(end,10,200);
+  auto first = clock.next();
+  assert(first == end - 45000);
+  uint32_t last = first;
+  for (int i=1; i<8; ++i) {
+    auto us = clock.next();
+    assert(us-last == 5000);
+    last = us;
+  }
+  clock.begin(end+1000,2,200);
+  auto ninth = clock.next();
+  assert(ninth-last > 4600 && ninth-last < 5400);
+  assert(clock.next()-ninth == 5000);
+  clock.begin(200000,1,200);
+  assert(clock.next() == 200000);
+  clock.reset();
+  clock.begin(301000,1,208);
+  assert(clock.next() == 301000);
+
   Startup boot;
   boot.start = 600;
   assert(boot.remainingTenths(600) == 18 && boot.phase(600) == Mode::Still);

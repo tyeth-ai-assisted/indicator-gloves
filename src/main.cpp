@@ -3,9 +3,10 @@
 #include "Motion.h"
 #include "Startup.h"
 #include "RideStream.h"
+#include "Acquisition.h"
 
 #ifdef GLOVE_NESSO
-#include <M5Unified.h>
+#include "BmiFifo.h"
 TwoWire &bus = Wire; // Qwiic shares the BMI270 bus
 bool external = false;
 #else
@@ -31,6 +32,14 @@ Motion motion;
 Reading reading;
 Startup boot;
 bool online;
+fifo::Clock sampleClock;
+uint32_t lastUs, fifoErrors, peakDepth;
+bool haveTime, backlog;
+
+void resetTiming() {
+  sampleClock.reset();
+  haveTime = backlog = false;
+}
 uint32_t lastGood, lastPoll, changed, noticeAt, sampleCount;
 const char *notice = nullptr;
 const char *labels[] = {"HOLD STILL","READY","TURN","BRAKE","ACCEL","IMU ERROR"};
@@ -66,13 +75,10 @@ bool beginBoard() {
   M5.Display.fillScreen(0);
   M5.BtnA.setHoldThresh(900);
   M5.BtnB.setHoldThresh(900);
-  uint8_t config[4]{};
-  if (M5.In_I2C.readRegister(0x68, 0x40, config, 4, 400000))
-    Serial.printf("BMI270 config %02X %02X %02X %02X\n",config[0],config[1],config[2],config[3]);
   Serial.printf("board=%d imu=%d LCD=%dx%d\n", int(M5.getBoard()),
                 int(M5.Imu.getType()), M5.Display.width(), M5.Display.height());
   return M5.getBoard() == m5::board_t::board_ArduinoNessoN1 &&
-         M5.Imu.getType() == m5::imu_bmi270;
+         M5.Imu.getType() == m5::imu_bmi270 && fifo::BmiFifo::begin();
 #else
   flora.begin();
   flora.clear();
@@ -98,17 +104,6 @@ bool readMotion(Reading &r) {
     accel = Vec{a.acceleration.x,a.acceleration.y,a.acceleration.z}*(1/9.80665f);
     gyro = Vec{g.gyro.x,g.gyro.y,g.gyro.z}*57.29578f;
   }
-#ifdef GLOVE_NESSO
-  else {
-    static unsigned fresh = 0;
-    fresh |= M5.Imu.update();
-    if ((fresh & 3) != 3) return false;
-    fresh = 0;
-    const auto &d = M5.Imu.getImuData();
-    accel = {d.accel.x,d.accel.y,d.accel.z};
-    gyro = {d.gyro.x,d.gyro.y,d.gyro.z};
-  }
-#endif
   return accel.norm() > 0.01f && accel.norm() < 16 && gyro.norm() < 4000;
 }
 
@@ -158,7 +153,9 @@ void controls(uint32_t now) {
       return;
     }
     external = !external;
-    online = external || M5.Imu.getType() == m5::imu_bmi270;
+    online = external || (M5.Imu.getType() == m5::imu_bmi270 && fifo::BmiFifo::begin());
+    resetTiming();
+    lastGood = millis();
     motion.reset();
     message(sensor());
   }
@@ -360,7 +357,7 @@ void output(uint32_t now, Mode m) {
     lastReport = now;
     const Vec &accel = reading.accelG, &gyro = reading.gyroDps;
     Serial.printf("%lu %s %s %s rgb=%u,%u,%u left=%u g=%+.3f side=%+.2f lift=%+.2f "
-                  "a=%.3f,%.3f,%.3f gyro=%.2f,%.2f,%.2f axis=%.2f,%.2f,%.2f accGauge=%+.2f rotGauge=%+.2f grip=%.2f learned=%d samples=%lu\n",
+                  "a=%.3f,%.3f,%.3f gyro=%.2f,%.2f,%.2f axis=%.2f,%.2f,%.2f accGauge=%+.2f rotGauge=%+.2f grip=%.2f learned=%d peak=%lu fifoErrors=%lu samples=%lu\n",
                   (unsigned long)now, sensor(), boot.active ? "demo" : "live",
                   boot.active && m == Mode::Still ? "STARTING" :
                   m == Mode::Ride && motion.travelKnown ? "RIDING" : labels[int(m)],
@@ -368,7 +365,8 @@ void output(uint32_t now, Mode m) {
                   motion.forwardG,motion.lateral,motion.elevation,
                   accel.x,accel.y,accel.z,gyro.x,gyro.y,gyro.z,
                   motion.forward.x,motion.forward.y,motion.forward.z, motion.accelerationGauge,
-                  motion.rotationGauge, motion.restRemaining(), int(motion.travelKnown), (unsigned long)sampleCount);
+                  motion.rotationGauge, motion.restRemaining(), int(motion.travelKnown),
+                  (unsigned long)peakDepth, (unsigned long)fifoErrors, (unsigned long)sampleCount);
   }
 }
 
@@ -385,37 +383,66 @@ void setup() {
     Serial.println("BLE task failed");
 }
 
+bool drain(fifo::Batch &batch) {
+#ifdef GLOVE_NESSO
+  if (!external) return fifo::BmiFifo::drain(batch);
+#endif
+  if (readMotion(batch.frames[0])) {
+    batch.observed = micros();
+    batch.pending = batch.count = 1;
+  }
+  return true;
+}
+
 void loop() {
   uint32_t now = millis();
 #ifdef GLOVE_MPU6050
-  constexpr unsigned pollMs = 10, source = 2;
+  constexpr unsigned source = 2;
 #else
-  constexpr unsigned pollMs = 2, source = 1;
+  constexpr unsigned source = 1;
 #endif
-  if (now-lastPoll < pollMs) { delay(1); return; }
+  unsigned pollMs = external && source == 1 ? 2 : 10;
+  if (!backlog && now-lastPoll < pollMs) { delay(1); return; }
   lastPoll = now;
-  static uint32_t lastControls, lastUs;
+  static uint32_t lastControls;
   if (now-lastControls >= 10) { lastControls = now; controls(now); }
-  Reading next;
-  bool fresh = online && readMotion(next);
-  if (fresh) {
-    reading = next;
-    uint32_t us = micros();
-    float dt = lastUs ? (us-lastUs)*1e-6f : .01f;
+  now = millis();
+
+  fifo::Batch batch;
+  if (online && !drain(batch)) {
+    ++fifoErrors;
+    resetTiming();
+    motion.reset();
+#ifdef GLOVE_NESSO
+    online = fifo::BmiFifo::begin();
+#endif
+    return;
+  }
+  if (batch.pending > peakDepth) peakDepth = batch.pending;
+  backlog = batch.pending > batch.count;
+  if (batch.count && batch.hz)
+    sampleClock.begin(batch.observed, batch.pending, batch.hz);
+
+  if (boot.active && !boot.update(now)) message("DEMO ENDED");
+  Mode shown = motion.mode;
+  for (unsigned i=0; i<batch.count; ++i) {
+    uint32_t us = batch.hz ? sampleClock.next() : batch.observed;
+    float dt = haveTime ? (us-lastUs)*1e-6f : (batch.hz ? 1.f/batch.hz : .01f);
+    haveTime = true;
     lastUs = us;
-    if (dt > 0) motion.sample(reading,dt);
+    reading = batch.frames[i];
+    motion.sample(reading,dt);
     lastGood = now;
     ++sampleCount;
+    shown = boot.active ? boot.phase(now) : motion.mode;
+    ride::capture(us, reading, external ? source : 0, shown,
+                  motion.travelKnown, boot.active, motion.forwardG);
   }
-  Mode shown = motion.mode;
+  // Never animate a backlog of old decisions on the LEDs or LCD.
+  if (backlog) return;
   if (!online || now-lastGood > 150) {
     boot.active = false;
     shown = Mode::Fault;
-  } else if (boot.active) {
-    if (boot.update(now)) shown = boot.phase(now);
-    else message("DEMO ENDED");
-  }
-  if (fresh) ride::capture(lastUs, reading, external ? source : 0, shown,
-                           motion.travelKnown, boot.active, motion.forwardG);
-  if (fresh || shown == Mode::Fault || boot.active) output(now, shown);
+  } else if (boot.active) shown = boot.phase(now);
+  if (batch.count || shown == Mode::Fault || boot.active) output(now, shown);
 }
