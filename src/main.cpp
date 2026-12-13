@@ -232,6 +232,19 @@ void backlight(bool on) {
 void displayState(uint32_t now, Mode m, RGB c, bool transition) {
   static bool turning = false, settling = false;
   static uint32_t written = 0, lastStats = 0;
+  static Mode lastDrive = Mode::Ride, currentDrive = Mode::Ride;
+  static uint32_t lastDriveAt = 0;
+  if (transition) {
+    if (boot.active || !motion.travelKnown || m == Mode::Turn || m == Mode::Fault) {
+      lastDrive = currentDrive = Mode::Ride;
+    } else {
+      if (currentDrive == Mode::Accel || currentDrive == Mode::Brake) {
+        lastDrive = currentDrive;
+        lastDriveAt = now;
+      }
+      currentDrive = m;
+    }
+  }
   bool liveTurn = !boot.active && m == Mode::Turn;
   bool hide = turning != liveTurn;
   if (hide) backlight(false);
@@ -269,22 +282,24 @@ void displayState(uint32_t now, Mode m, RGB c, bool transition) {
       // Leave the LCD RAM untouched through every subsequent flash.
       drawBand(0, sensor());
       drawBand(1, "TURN", "", band.color565(255,82,0));
-      drawBand(2, "Return hand to grip to stop");
+      drawBand(2, "Return hand to grip to stop", "Front button resets grip");
     }
   } else if (!motion.travelKnown) {
     drawBand(0, "GRIP SET", sensor(), 0xFFFF);
     drawGauges(now,transition);
     drawBand(2, notice && now-noticeAt < 1500 && strcmp(notice,"DEMO ENDED") ?
-             notice : "Ready - ride when you want", "Waiting for bike to pull away");
+             notice : "Waiting for forward acceleration", "Signals arm after pull-away");
   } else {
     drawBand(0, sensor(), "LIVE");
     uint16_t colour = m == Mode::Ride ? 0x2125 : band.color565(c.r,c.g,c.b);
-    drawBand(1, labels[int(m)], "", colour);
+    drawBand(1, m == Mode::Ride ? "STEADY" : labels[int(m)], "", colour);
     if (transition || now-lastStats >= 200) {
       lastStats = now;
-      snprintf(info, sizeof(info), "Forward %+.2fg    Side %+.2f",
+      bool history = lastDrive != Mode::Ride && now-lastDriveAt < 2500;
+      snprintf(info, sizeof(info), "Forward %+.2fg   Side %+.2f",
                motion.forwardG, motion.lateral);
-      drawBand(2, notice && now-noticeAt < 2000 ? notice : "Front resets grip    Rear swaps IMU", info);
+      const char *recent = lastDrive == Mode::Accel ? "Last motion   ACCEL" : "Last motion   BRAKE";
+      drawBand(2, history ? recent : "Front resets grip    Rear swaps IMU", info);
     }
   }
   if (hide) {

@@ -16,6 +16,23 @@ Motion grip() {
   assert(m.mode == Mode::Ride);
   return m;
 }
+Motion riding() {
+  Motion m = grip();
+  feed(m,55,{0.11f,0,1});
+  assert(m.travelKnown && m.mode == Mode::Accel);
+  feed(m,130);
+  assert(m.mode == Mode::Ride);
+  return m;
+}
+// A level sideways reach, including a lateral push and stop in world axes.
+void reach(Motion &m, int sign) {
+  for (int i=0;i<60;++i) {
+    float yaw = sign * (i+1)*1.2f*0.017453293f;
+    float side = sign * (i<24 ? 0.14f : i>=36 ? -0.14f : 0.f);
+    m.sample({side*sinf(yaw),side*cosf(yaw),1},{0,0,sign*120.f},0.01f);
+  }
+  feed(m,40);
+}
 void pitch(Motion &m, float from, float to) {
   for (int i=1;i<=60;++i) {
     float t = (from + (to-from)*i/60)*0.017453293f;
@@ -44,9 +61,8 @@ int main() {
   assert(m.mode == Mode::Ride && fabsf(m.lateral) < 0.01f);
 
   for (int sign : {-1,1}) {
-    m = grip();
-    feed(m,60,flat,{0,0,sign*120.f});
-    feed(m,35);
+    m = riding();
+    reach(m,sign);
     assert(m.mode == Mode::Turn);
     for (int i=0; i<2000; ++i) {
       m.sample(flat,{0,0,0.25f},0.01f);
@@ -56,7 +72,7 @@ int main() {
     feed(m,60);
     assert(m.mode == Mode::Ride);
   }
-  m = grip();
+  m = riding();
   pitch(m,0,65);
   feed(m,50,{0.9063f,0,0.4226f});
   assert(m.mode == Mode::Turn);
@@ -67,17 +83,64 @@ int main() {
   feed(m,100);
   assert(m.mode == Mode::Ride);
 
-  m = grip();
+  m = riding();
   for (int i=0; i<4000; ++i) {
     m.sample(flat,{0,0,i<2000 ? 30.f : -25.f},0.01f);
     assert(m.mode == Mode::Ride);
   }
   feed(m,180);
-  feed(m,50,flat,{0,0,150});
-  feed(m,60);
+  reach(m,1);
   assert(m.mode == Mode::Turn);
   feed(m,2600);
   assert(m.mode == Mode::Ride);
+  feed(m,50,{0.15f,0,1});
+  assert(m.mode == Mode::Accel);
+
+  // Regression: a sideways orientation at rest used to latch TURN with
+  // learned=0. Forward acceleration was then ignored indefinitely.
+  m = grip();
+  feed(m,60,flat,{0,0,96});
+  for (int i=0;i<900;++i) {
+    feed(m,1);
+    assert(!m.travelKnown && m.mode == Mode::Ride);
+  }
+  feed(m,19,{0.15f,0,1});
+  assert(m.travelKnown && m.mode == Mode::Accel);
+  feed(m,13);
+  assert(m.mode == Mode::Accel);
+  feed(m,19,{-0.15f,0,1});
+  assert(m.mode == Mode::Brake && m.forwardG < 0);
+  feed(m,24,{0.15f,0,1});
+  assert(m.mode == Mode::Accel && m.forwardG > 0 && m.forward.x>0.98f);
+
+  // Repeat at a tilted grip with the resting offset and gyro bias seen on
+  // the Nesso. The acceleration is in the grip plane, away from sensor X.
+  m.reset();
+  const Vec rest{0,-0.45f,0.91f}, bias{-0.24f,0.12f,0};
+  const Vec along = rest.unit().cross({1,0,0});
+  feed(m,180,rest,bias);
+  feed(m,60,rest,bias + rest.unit()*96);
+  feed(m,900,rest,bias);
+  assert(!m.travelKnown && m.mode == Mode::Ride);
+  feed(m,19,rest + along*0.15f,bias);
+  assert(m.mode == Mode::Accel && m.forward.dot(along) > 0.98f);
+  feed(m,25,rest - along*0.15f,bias);
+  assert(m.mode == Mode::Brake);
+
+  // No real arm travel during these changes of course. The learned
+  // mounting must survive pure yaw, including a 180-degree reversal.
+  for (float rate : {45.f,90.f,120.f}) {
+    m = riding();
+    int count = rate == 120.f ? 150 : int(9000/rate);
+    for (int i=0; i<count + 220; ++i) {
+      feed(m,1,flat,{0,0,i<count ? rate : 0});
+      assert(m.mode != Mode::Turn && m.travelKnown);
+    }
+    feed(m,25,{0.15f,0,1});
+    assert(m.mode == Mode::Accel);
+    feed(m,25,{-0.16f,0,1});
+    assert(m.mode == Mode::Brake);
+  }
 
   m = grip();
   feed(m,4,{-0.5f,0,1});
@@ -164,10 +227,12 @@ int main() {
   assert(!m.usingMag);
   m.sample(flat,{},0.01f,{0,48,-78});
   assert(!m.usingMag);
-  feed(m,50,flat,{0,0,180});
-  feed(m,40);
+  feed(m,50,{0.11f,0,1});
+  feed(m,120);
+  feed(m,50,{0,0.09f,1},{0,0,180});
+  feed(m,45);
   assert(!m.usingMag && m.mode == Mode::Turn);
   m.sample(flat,{},0.01f,{24,0,-39});
   assert(m.usingMag && m.mode == Mode::Turn);
-  puts("PASS: grip gauges, wobble, automatic pull-away, relative yaw, lift/drop, steering, vibration, braking, stage lights and compass fallback");
+  puts("PASS: grip, short pull-away, tilted mounting, reversal, U-turns, gesture hold/release, braking, lights and compass fallback");
 }

@@ -16,7 +16,7 @@ Treat this as a bench prototype. A wrist IMU measures hand motion. A pothole, a 
 1. **Start at rest with your hands on the bars.** The 1.8-second light preview runs once at startup. A timer counts down in the corner. Either user button skips it immediately, shows **DEMO ENDED**, and starts a fresh 1.5-second grip check. If you let the preview finish, the grip check runs in parallel.
 2. **Watch the two gauges.** ACC shows motion after gravity compensation. ROT shows wrist rotation. The middle is zero. Keep both markers roughly in the green zone for 1.5 seconds. Small wobbles are fine. A brief excursion pauses the countdown. Sustained movement gradually reduces progress.
 3. **GRIP SET means you can wait as long as you need.** The lights turn soft white. Keep your hands on the bars and ride away normally. There is no wrist gesture, manual direction setting or save step.
-4. **The first sustained horizontal acceleration establishes forward for this ride.** The screen switches to live motion cues. Stopping at lights preserves the learned direction. If you started while moving, changed the mounting or got the wrong direction, reset the grip at a stop.
+4. **The first sustained horizontal acceleration establishes forward for this ride.** The first pull-away also arms turn detection. Stopping at lights preserves the learned direction, so you can signal while stationary after that. If you started while moving, changed the mounting or got the wrong direction, reset the grip at a stop.
 
 Each gauge combines all three sensor axes. Distance from centre shows the amount of motion, with 100% marking the edge of the accepted band. The sign follows the strongest sensor component. Before pull-away, the glove cannot know which way the bike faces. The markers are stability cues, not travel directions.
 
@@ -40,7 +40,15 @@ The [Nesso](https://docs.m5stack.com/en/core/Arduino_Nesso_N1) starts on its BMI
 | `s` | Rear | Switch BMI270 / DSOW |
 | `i` | USB only | List I²C addresses |
 
-On the bench, let the sensor settle in your hand or on the desk. Rotate sideways in about half a second and hold. Even while waiting for pull-away, the orange cue can be tested. Return to the original orientation to cancel. Use a smooth cart movement from rest to test automatic direction learning. A short flick should be ignored.
+### Bench check
+
+1. Wait for **GRIP SET**. Rotate the board without sliding it. This should leave it waiting for pull-away.
+2. Hold the board at a comfortable angle and slide it straight ahead about 20–30 cm, building speed for roughly a quarter of a second. Stop it. Look for **ACCEL** followed by **BRAKE**. The previous event stays in the footer for 2.5 seconds so a short acceleration is still visible after stopping.
+3. Start moving it back in the opposite direction without turning it around. The signed forward reading should go negative. The sign convention stays fixed until you reset the grip. A negative acceleration also occurs when starting to roll backwards. The sensor alone cannot distinguish this from slowing down going forwards, so both can show **BRAKE**.
+4. After learning forward, swing the board out to the side and hold, or raise the forward edge in a deliberate sweep. Look for **TURN**. Bring it back to cancel. A flat rotation in place should leave the lights off.
+5. Try turning the board 180° on the desk, pausing briefly and pushing along its new heading. The grip should recover and show **ACCEL** again. If the device was physically remounted, reset the grip.
+
+The first qualifying movement is assumed to be forwards. Starting backwards or moving the loose sensor sideways first can teach the wrong direction. A wheel direction reference would be needed to resolve that ambiguity reliably.
 
 Serial telemetry includes the signed gauge levels (±1 at the edge), seconds remaining for the grip check, `learned=0/1`, RGB, longitudinal acceleration in g, lateral and vertical components, raw sensor readings and forward axis. Missing sensor data blanks the lights after 150 ms.
 
@@ -49,10 +57,10 @@ Serial telemetry includes the signed gauge levels (±1 at the edge), seconds rem
 [Adafruit AHRS](https://github.com/adafruit/Adafruit_AHRS) provides the six-axis Mahony filter. [M5Unified](https://docs.m5stack.com/en/arduino/arduino_nesso_n1/imu) supplies the onboard readings, buttons and LCD. Both IMUs have three gyro and three acceleration axes. No compass, FFT, GPS or speed integration is required.
 
 - **Grip.** The filter compensates for wrist tilt and smooths linear acceleration and gyro rate. The initial tolerances are 0.065 g and 18°/s. The green band corresponds to these values.
-- **Pull-away.** With a settled grip the firmware waits for a consistent horizontal acceleration for at least 340 ms and a net impulse of 0.021 g·s. A weak or interrupted start leaves the grip confirmed. A sustained hand movement can still be mistaken for pull-away. The key assumption is that the first sustained acceleration from rest is forwards.
+- **Pull-away.** With a settled grip the firmware waits for a consistent horizontal acceleration for at least 125 ms and a net impulse of 0.014 g·s. A weak or interrupted start leaves the grip confirmed. A sustained hand movement can still be mistaken for pull-away. The key assumption is that the first sustained acceleration from rest is forwards.
 - **Local heading.** The filter tracks the orientation of the mounted sensor relative to the grip. The reference follows gentle steering and small posture changes. A swing freezes that reference so a level sideways gesture still registers while stopped. The signed forward axis is a travel reference in the sensor frame, independent of finger direction.
-- **Signal.** Upward and lateral movement combine into a single score. A swing above 40°/s arms detection. A sustained departure for 240 ms starts flashing. A lower release threshold and 190 ms grace period tolerate a bent arm or small adjustments. The signal can remain active through a 20-second wait. A 25-second limit bounds stale signals. Return to the grip to start again.
-- **Drive.** Near the grip, gravity is removed and acceleration is projected onto the local horizontal travel direction. The filter gradually refines that direction from sustained pushes and stops. The starting sign limits how far it can adapt. Vibration raises the thresholds above their quiet values of +0.058 g and −0.080 g. Rotation, large impacts and time away from the grip suppress drive cues. A held signal takes priority on the one pixel.
+- **Signal.** After pull-away, a fresh sweep from the grip must exceed 70°/s for at least 80 ms, then settle in a sideways or raised position for 320 ms. A level sweep needs evidence of arm motion beyond yaw. The gesture has 1.45 seconds to qualify. A lower release threshold and a 160 ms grace period tolerate small adjustments. The signal can remain active through a 20-second wait, with a 25-second upper limit. A settled heading change outside a gesture can recenter the grip without losing the learned acceleration sign.
+- **Drive.** Near the grip, gravity is removed and acceleration is projected onto the local horizontal travel direction. The filter gradually refines that direction from sustained pushes and stops. The starting sign limits how far it can adapt. Vibration raises the thresholds above their quiet values of +0.050 g and −0.072 g. Rotation, large impacts and time away from the grip suppress drive cues. A held signal takes priority on the one pixel.
 
 A very slow arm movement can look like steering. A rapid heading change can look like an arm swing. The glove cannot independently observe bike braking when the hand is moving away. Recenter after remounting or if the reference is lost. Tune against actual rides before trusting the thresholds. The portable logic lives in [Motion.h](include/Motion.h).
 
@@ -96,6 +104,6 @@ cl /std:c++17 /EHsc /Iinclude /I".pio/libdeps/nesso/Adafruit AHRS/src" tests/rep
 replay.exe
 ```
 
-[The tests](tests/replay.cpp) feed synthetic readings into the actual filter and decision code. They cover both sides, a stationary 20-second hold, gradual changes in course, hand drop, impacts, acceleration, braking, wrist wobble, waiting at rest, learning the travel axis, sample loss, compass interference and pixel timing. They do not validate road performance.
+[The tests](tests/replay.cpp) feed synthetic readings into the actual filter and decision code. They cover both sides, a stationary 20-second hold, short pushes, acceleration reversals, 180° course changes, gradual steering, hand drop, impacts, acceleration, braking, wrist wobble, waiting at rest, learning the travel axis, sample loss, compass interference and pixel timing. They do not validate road performance.
 
 For a USB bench check, close the serial monitor, boot on the BMI270 and keep both sensors still. With pyserial installed, run `python tests/bench.py COM26 --dsow`. Omit `--dsow` if the breakout is absent. This checks the live sensor names, I²C scan and that the demo cannot be rearmed over USB. It leaves the onboard sensor selected.
